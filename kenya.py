@@ -143,8 +143,12 @@ def parse_job(url, page, desc_selector):
     ld = jsonld_job(soup)
     org = ld.get("hiringOrganization") or {}
     loc = ld.get("jobLocation") or {}
-    loc = loc[0] if isinstance(loc, list) and loc else loc
-    addr = loc.get("address", {}) if isinstance(loc, dict) else {}
+    places = loc if isinstance(loc, list) else [loc]
+    addrs = [p["address"] for p in places
+             if isinstance(p, dict) and isinstance(p.get("address"), dict)]
+    abroad = bool(addrs) and all(str(a.get("addressCountry") or "KE").upper()
+                                 not in ("KE", "KENYA") for a in addrs)
+    towns = [str(a.get("addressLocality") or a.get("addressRegion") or "") for a in addrs]
     desc_el = soup.select_one(desc_selector)
     desc = ld.get("description") or (desc_el.decode_contents() if desc_el else "")
     desc = clean_html(html.unescape(desc))
@@ -155,12 +159,13 @@ def parse_job(url, page, desc_selector):
         company = text_of(soup, "h1").rsplit(" at ", 1)[1]
     if re.search("anonymous|confidential|reputable", str(company), re.I):
         company = ""
-    city = (addr.get("addressLocality") if isinstance(addr, dict) else "") or \
-        text_of(soup, "span.topcard__flavor--bullet").split(",")[0]
+    towns = towns or [text_of(soup, "span.topcard__flavor--bullet").split(",")[0]]
+    towns = [t.strip() for t in towns if t.strip().lower() not in ("", "kenya")]
+    towns = list(dict.fromkeys(towns))
     return {
         "title": html.unescape(title).strip().removesuffix(" at " + html.unescape(company or "").strip()),
         "company": html.unescape(company or "").strip(),
-        "city": city.strip(),
+        "city": ", ".join(towns), "towns": towns, "abroad": abroad,
         "desc": desc,
         "posted": str(ld.get("datePosted") or "")[:10] or date.today().isoformat(),
         "expires": str(ld.get("validThrough") or "")[:10],
@@ -198,9 +203,9 @@ def schema(job):
         "@context": "https://schema.org/", "@type": "JobPosting",
         "title": job["title"], "description": job["desc"], "datePosted": job["posted"],
         "hiringOrganization": {"@type": "Organization", "name": job["company"]},
-        "jobLocation": {"@type": "Place", "address": {
+        "jobLocation": [{"@type": "Place", "address": {
             "@type": "PostalAddress", "addressCountry": "KE",
-            "addressLocality": job["city"] or "Kenya"}},
+            **({"addressLocality": t} if t else {})}} for t in job["towns"] or [""]],
         "directApply": False,
     }
     if job["expires"]:
@@ -208,6 +213,17 @@ def schema(job):
     if job["type"]:
         data["employmentType"] = job["type"]
     return data
+
+
+def tag_ids(towns):
+    ids = []
+    for town in towns:
+        r = requests.post(f"{WP}/tags", auth=AUTH, timeout=30, json={"name": town})
+        data = r.json()
+        tag = data.get("id") or (data.get("data") or {}).get("term_id")
+        if tag:
+            ids.append(tag)
+    return ids
 
 
 def post(job, key):
@@ -227,7 +243,7 @@ def post(job, key):
             f'<h2>How to apply</h2><p><a href="{html.escape(href)}" rel="nofollow noopener">'
             f"{html.escape(a)}</a></p>")
     r = requests.post(f"{WP}/posts", auth=AUTH, timeout=60, json={
-        "title": job["title"], "slug": slug, "content": body, "status": "publish",
+        "title": job["title"], "slug": slug, "tags": tag_ids(job["towns"]), "content": body, "status": "publish",
         "meta": {"_jk_jobposting": json.dumps(schema(job))}})
     r.raise_for_status()
     if not r.json().get("meta", {}).get("_jk_jobposting"):
@@ -266,7 +282,8 @@ def main():
                 continue
             try:
                 job = parse_job(url, page, selector)
-                reason = ("no title or company" if not (job["title"] and job["company"]) else
+                reason = ("outside Kenya" if job["abroad"] else
+                          "no title or company" if not (job["title"] and job["company"]) else
                           "incomplete description" if len(job["desc"]) < MIN_DESC else
                           "no public apply method" if not job["apply"] else
                           "expired" if job["expires"] and job["expires"] < date.today().isoformat()
