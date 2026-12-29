@@ -58,7 +58,19 @@ def jsonld_job(soup):
         items = data if isinstance(data, list) else data.get("@graph", [data])
         for item in items:
             if isinstance(item, dict) and item.get("@type") == "JobPosting":
-                return item
+                ids = {n["@id"]: n for n in items if isinstance(n, dict) and "@id" in n}
+
+                def deref(v, depth=0):
+                    if depth > 3:
+                        return v
+                    if isinstance(v, list):
+                        return [deref(x, depth) for x in v]
+                    if isinstance(v, dict):
+                        v = ids.get(v.get("@id"), v)
+                        return {k: deref(x, depth + 1) for k, x in v.items()}
+                    return v
+
+                return {k: deref(v) for k, v in item.items()}
     return {}
 
 
@@ -87,6 +99,18 @@ def external(url, own_host):
     return url.startswith("http") and not any(host == b or host.endswith("." + b) for b in bad)
 
 
+def resolve(url):
+    """Follow MyJobMag's apply redirect; keep the public redirect link if it has none."""
+    try:
+        r = http.get(url, timeout=30, allow_redirects=False)
+        target = r.headers.get("Location", "")
+        if target.startswith("http") and "myjobmag" not in urlparse(target).netloc:
+            return target
+    except requests.RequestException:
+        pass
+    return url
+
+
 def find_apply(soup, description, host):
     """Return an email or external URL, or '' when there is none."""
     code = soup.select_one("code#applyUrl")            # LinkedIn offsite apply
@@ -96,6 +120,16 @@ def find_apply(soup, description, host):
         url = parse_qs(urlparse(url).query).get("url", [url])[0]
         if external(unquote(url), "linkedin.com"):
             return unquote(url)
+    if "myjobmag" in host:
+        head = soup.find(id="application-method")
+        section = head.find_next_sibling("div") if head else None
+        if not section:
+            return ""
+        mail = EMAIL.search(section.get_text(" "))
+        if mail:
+            return mail.group(0).rstrip(".")
+        link = section.find("a", href=re.compile(r"/apply-now/\d+"))
+        return resolve("https://www.myjobmag.co.ke" + urlparse(link["href"]).path) if link else ""
     if "linkedin" not in host:
         for a in soup.find_all("a", href=True):
             if "apply" in a.get_text(" ").lower() and external(a["href"], host):
@@ -117,6 +151,10 @@ def parse_job(url, page, desc_selector):
     title = ld.get("title") or text_of(soup, "h1, h2.top-card-layout__title")
     company = (org.get("name") if isinstance(org, dict) else org) or \
         text_of(soup, "a.topcard__org-name-link")
+    if not company and " at " in text_of(soup, "h1"):
+        company = text_of(soup, "h1").rsplit(" at ", 1)[1]
+    if re.search("anonymous|confidential", str(company), re.I):
+        company = ""
     city = (addr.get("addressLocality") if isinstance(addr, dict) else "") or \
         text_of(soup, "span.topcard__flavor--bullet").split(",")[0]
     return {
