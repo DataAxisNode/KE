@@ -153,19 +153,19 @@ def parse_job(url, page, desc_selector):
         text_of(soup, "a.topcard__org-name-link")
     if not company and " at " in text_of(soup, "h1"):
         company = text_of(soup, "h1").rsplit(" at ", 1)[1]
-    if re.search("anonymous|confidential", str(company), re.I):
+    if re.search("anonymous|confidential|reputable", str(company), re.I):
         company = ""
     city = (addr.get("addressLocality") if isinstance(addr, dict) else "") or \
         text_of(soup, "span.topcard__flavor--bullet").split(",")[0]
     return {
-        "title": html.unescape(title).strip(),
+        "title": html.unescape(title).strip().removesuffix(" at " + html.unescape(company or "").strip()),
         "company": html.unescape(company or "").strip(),
         "city": city.strip(),
         "desc": desc,
         "posted": str(ld.get("datePosted") or "")[:10] or date.today().isoformat(),
         "expires": str(ld.get("validThrough") or "")[:10],
         "type": ld.get("employmentType") or "",
-        "apply": find_apply(soup, desc, urlparse(url).netloc.replace("www.", "")),
+        "apply": re.sub(r"[?&]utm_source=MyJobMag", "", find_apply(soup, desc, urlparse(url).netloc.replace("www.", ""))),
         "url": url,
     }
 
