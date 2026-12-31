@@ -243,7 +243,7 @@ def post(job, key):
             f'<h2>How to apply</h2><p><a href="{html.escape(href)}" rel="nofollow noopener">'
             f"{html.escape(a)}</a></p>")
     r = requests.post(f"{WP}/posts", auth=AUTH, timeout=60, json={
-        "title": job["title"], "slug": slug, "tags": tag_ids(job["towns"]), "content": body, "status": "publish",
+        "title": job["title"], "slug": slug, "tags": tag_ids(job["towns"]), "categories": [1408], "content": body, "status": "publish",
         "meta": {"_jk_jobposting": json.dumps(schema(job))}})
     r.raise_for_status()
     if not r.json().get("meta", {}).get("_jk_jobposting"):
